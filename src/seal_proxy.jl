@@ -71,7 +71,12 @@ function get_kv(ctx::FarmCtx, ns::AbstractString, uuid::AbstractString,
                 key::AbstractString; meta::Bool=false)
     suffix = meta ? ".meta" : ""
     local_path = joinpath(seal_cache_root(), ns, "kv", uuid, key * suffix)
-    isfile(local_path) && return read(local_path)
+    try
+        return read(local_path)
+    catch err
+        # not cached; checking first would race a sweep of the cache
+        err isa SystemError || rethrow()
+    end
     s3key = kv_object_key(ns, uuid, key) * suffix
     body = try
         aws_retry() do

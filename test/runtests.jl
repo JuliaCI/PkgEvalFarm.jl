@@ -343,6 +343,19 @@ end
         @test PEF.host_disk_full("Test Failed at /home/pkgeval/test.jl:3") === nothing
     end
 
+    @testset "the seal cache sweep spares recently fetched builds" begin
+        mktempdir() do root
+            withenv("PKGEVAL_SEAL_CACHE" => root) do
+                file = joinpath(mkpath(joinpath(root, "build", "kv")), "key")
+                write(file, "")
+                PEF.sweep_seal_cache!(; max_age=3600)
+                @test isfile(file)
+                PEF.sweep_seal_cache!(; max_age=-1)
+                @test !ispath(joinpath(root, "build"))
+            end
+        end
+    end
+
     @testset "sig_hash" begin
         # FNV-1a 64: known vectors, since worker and bot must agree across
         # Julia versions (which Base.hash does not guarantee)

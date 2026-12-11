@@ -428,12 +428,13 @@ end
 
 # The caches every job on a host shares (compilecaches, package and artifact
 # stores, sealed artifacts) only grow while the worker runs, and a full disk
-# fails jobs in ways that look like package failures. Below this much free
-# space the host stops taking work and is replaced once idle.
+# fails jobs in ways that look like package failures. Below twice this much free
+# space the host deletes the caches of idle Julia builds, and below it the host
+# stops taking work and is replaced once idle.
 disk_floor(total) = something(tryparse(Int, get(ENV, "PKGEVAL_DISK_FLOOR_GB", "")),
                               max(40, total ÷ 10 ÷ 2^30)) * Int64(2)^30
 
-function disk_low()
+function disk_low(floors::Int=1)
     for path in (tempdir(), DEPOT_PATH[1], get(ENV, "PKGEVAL_SEAL_CACHE", ""))
         isdir(path) || continue
         st = try
@@ -441,9 +442,17 @@ function disk_low()
         catch
             continue
         end
-        st.available < disk_floor(st.total) && return true
+        st.available < floors * disk_floor(st.total) && return true
     end
     return false
+end
+
+function reclaim_disk!()
+    @info "disk space is getting low; deleting the caches of idle Julia builds"
+    # anything deleted too early is fetched from S3 again
+    sweep_seal_cache!(; max_age=3600)
+    isdefined(PkgEval, :remove_idle_compilecaches) && PkgEval.remove_idle_compilecaches()
+    return nothing
 end
 
 function fleet_drain_init(slots::Int)
@@ -584,6 +593,11 @@ function pause_claiming!(ctx::FarmCtx, fleet::Union{FleetDrain,Nothing}, busy::I
     now = time()
     if now - fleet.last_check >= 60
         fleet.last_check = now
+        try
+            disk_low(2) && reclaim_disk!()
+        catch err
+            @warn "could not reclaim disk space" err
+        end
         if !fleet.disk_full && disk_low()
             @warn "disk space is low; no longer claiming, and replacing this host once idle"
             fleet.disk_full = true
